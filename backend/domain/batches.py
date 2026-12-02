@@ -5,11 +5,13 @@ from core.access import allow
 from core.db import transaction
 from core.errors import DomainError
 from domain.contracts import BatchIn, BlendIn, Machine
+from domain.model_versions import active_version
 
 router = APIRouter(tags=["Roast batches"])
 
 BATCH_VIEW = """
 SELECT b.code,b.blend_code,blends.display_name AS blend_name,b.roaster,b.roasted_at,b.green_weight_g,
+       b.pinned_model_version_id,mv.version_code AS pinned_model_version_code,
        CASE WHEN d.decision='release' THEN 'released'
             WHEN d.decision='hold' THEN 'held'
             WHEN s.batch_code IS NOT NULL THEN 'scored'
@@ -20,6 +22,7 @@ JOIN blends ON blends.code=b.blend_code
 LEFT JOIN roast_traces t ON t.batch_code=b.code
 LEFT JOIN roast_scores s ON s.batch_code=b.code
 LEFT JOIN roast_dispositions d ON d.batch_code=b.code
+LEFT JOIN model_versions mv ON mv.id=b.pinned_model_version_id
 """
 
 
@@ -68,10 +71,18 @@ def roast_detail(code: str, _actor=Depends(allow())):
 @router.post("/roasts", status_code=201)
 def register_roast(body: BatchIn, actor=Depends(allow("operator", "admin"))):
     with transaction() as conn:
+        # The roast order locks the model version effective at intake ("接单时").
+        pinned = active_version(conn, body.blend_code, body.roaster)
         row = conn.execute("""
-            INSERT INTO roast_batches(code,blend_code,roaster,roasted_at,green_weight_g,registered_by)
-            VALUES (%s,%s,%s,%s,%s,%s)
-            RETURNING code,blend_code,roaster,roasted_at,green_weight_g
-            """, (body.code, body.blend_code, body.roaster, body.roasted_at, body.green_weight_g, actor["id"])
+            INSERT INTO roast_batches(code,blend_code,roaster,roasted_at,green_weight_g,registered_by,
+                                      pinned_model_version_id)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)
+            RETURNING code,blend_code,roaster,roasted_at,green_weight_g,pinned_model_version_id
+            """, (body.code, body.blend_code, body.roaster, body.roasted_at, body.green_weight_g,
+                  actor["id"], pinned["id"] if pinned else None)
         ).fetchone()
-        return {**row, "state": "registered"}
+        return {
+            **row,
+            "state": "registered",
+            "pinned_model_version_code": pinned["version_code"] if pinned else None,
+        }

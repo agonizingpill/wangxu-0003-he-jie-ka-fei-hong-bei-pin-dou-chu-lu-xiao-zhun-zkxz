@@ -5,5 +5,5 @@ from domain.scoring import run_grade
 
 def run(conn, kind, payload):
     if kind == "roast_profile":
-        return run_grade(conn, payload["batch_code"])
+        return run_grade(conn, payload["batch_code"], payload)
     raise DomainError(422, f"Unsupported roastery task {kind}")
